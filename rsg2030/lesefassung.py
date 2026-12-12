@@ -34,6 +34,7 @@ import json
 import logging
 import re
 import shutil
+import subprocess
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -1505,8 +1506,8 @@ def _quellen_uebersicht(a: Aufbau) -> str:
 def release_datum() -> str | None:
     """Tag der Veröffentlichung der Version, die die Seiten zeigen – aus `CITATION.cff`.
 
-    Das ist das einzige Datum, das eine echte Änderung der Seiten bedeutet: Die Zahlen ändern sich mit dem
-    Release, nicht mit dem Bau. Ein `lastmod` in Höhe des Baudatums behauptet bei jedem Lauf eine Änderung;
+    Die Zahlen ändern sich mit dem Release, nicht mit dem Bau; Text und Aufbau der Seiten ändern sich auch
+    dazwischen (`seiten_datum`). Ein `lastmod` in Höhe des Baudatums behauptet bei jedem Lauf eine Änderung;
     Suchmaschinen ziehen daraus die richtige Folgerung und ignorieren es. Passt die Version in `CITATION.cff`
     nicht zur Paketversion (z. B. zwischen zwei Releases), bleibt das Datum weg – lieber keine Angabe als eine
     falsche.
@@ -1523,8 +1524,35 @@ def release_datum() -> str | None:
     return datum.group(1)
 
 
+def seiten_datum() -> str | None:
+    """Tag des Commits, aus dem die Seiten gebaut werden – derselbe Commit, den die Fußzeile als «Stand der Seite»
+    nennt (`seiten_commit`). Die Seiten ändern sich auch ohne neues Release (docs/WEB.md, Entscheidung 14), und die
+    Webseite wird nur neu gebaut, wenn sich ihr Code ändert: Dieser Tag ist die letzte echte Änderung. Nicht das
+    Baudatum (siehe `release_datum`). None ohne bekannten Commit, etwa in einem Ordner ohne git."""
+    commit = seiten_commit()
+    if not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+        return None
+    try:
+        out = subprocess.run(
+            ["git", "show", "-s", "--format=%cs", commit], cwd=web_dir(), capture_output=True, text=True, check=True
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    datum = out.stdout.strip()
+    return datum if re.fullmatch(r"\d{4}-\d{2}-\d{2}", datum) else None
+
+
+def sitemap_datum() -> str | None:
+    """`lastmod` der Sitemap: der Tag des Commits der Seiten, ohne bekannten Commit der Tag des Release, sonst
+    keines. Nie früher als das Release: Dessen Zahlen sind an diesem Tag erschienen."""
+    release, seiten = release_datum(), seiten_datum()
+    if release and seiten:
+        return max(release, seiten)
+    return seiten or release
+
+
 def _sitemap(a: Aufbau, seiten: list[Seite]) -> str:
-    stand = release_datum()
+    stand = sitemap_datum()
     mod = f"<lastmod>{stand}</lastmod>" if stand else ""
     eintraege = "".join(f"<url><loc>{a.basis}/{s.pfad}</loc>{mod}</url>" for s in seiten)
     return f'<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">{eintraege}</urlset>\n'

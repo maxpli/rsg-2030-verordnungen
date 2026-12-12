@@ -29,12 +29,15 @@ from rsg2030.lesefassung import (
     _anker,
     _dokument,
     _kennungen,
+    _sitemap,
     _weiterleitung,
     offene_fragen_ueberschrift,
     release_datum,
     seite_fach,
     seite_index,
     seite_region,
+    seiten_datum,
+    sitemap_datum,
 )
 from rsg2030.web import MATRIX
 
@@ -876,16 +879,33 @@ def test_null_steht_als_null_und_fast_null_nicht_als_null(seiten):
     assert '<td class="num">0</td>' in seiten["vr/11/"]  # MKG, nichts geplant
 
 
-def test_lastmod_ist_der_tag_des_release():
-    """Das Datum muss eine echte Änderung bedeuten – sonst gar keines (siehe `release_datum`)."""
-    ziel: Path = ausgabe_dir() / "web"
-    if not (ziel / "sitemap.xml").is_file():
-        pytest.skip("Lesefassung nicht gebaut (python -m rsg2030 lesefassung)")
-    xml = (ziel / "sitemap.xml").read_text(encoding="utf-8")
-    stand = release_datum()
-    if stand is None:
-        assert "<lastmod>" not in xml, "ohne gesichertes Datum kein lastmod"
-        return
-    assert xml.count(f"<lastmod>{stand}</lastmod>") == xml.count("<url>")
+def test_lastmod_ist_der_tag_der_letzten_aenderung(seiten, aufbau, monkeypatch):
+    """Das Datum muss eine echte Änderung bedeuten – sonst gar keines: der Tag des Commits, aus dem die Seiten
+    gebaut sind (derselbe wie «Stand der Seite» in der Fußzeile), ohne bekannten Commit der Tag des Release. Nie das
+    Baudatum, nie in der Zukunft, nie vor dem Release (docs/WEB.md, «Sitemap: `lastmod`»)."""
+    import datetime
+    import subprocess
+
+    alle = [seite_index(aufbau), *[seite_region(aufbau, r) for r in aufbau.regionen]]
+    release = release_datum()
     cff = (ROOT / "CITATION.cff").read_text(encoding="utf-8")
-    assert f"date-released: {stand}" in cff
+    assert release is None or f"date-released: {release}" in cff
+
+    # mit bekanntem Commit: dessen Tag, in jeder Adresse derselbe
+    monkeypatch.delenv("GITHUB_SHA", raising=False)
+    kopf = subprocess.run(
+        ["git", "show", "-s", "--format=%H %cs", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True
+    ).stdout.split()
+    assert seiten_datum() == kopf[1] and kopf[0][:7] in seiten[START]
+    stand = sitemap_datum()
+    assert stand is not None and stand <= datetime.date.today().isoformat()
+    assert release is None or stand >= release
+    xml = _sitemap(aufbau, alle)
+    assert xml.count(f"<lastmod>{stand}</lastmod>") == xml.count("<url>") == len(alle)
+
+    # ohne bekannten Commit: der Tag des Release, oder kein Datum
+    monkeypatch.setenv("GITHUB_SHA", "0" * 40)
+    assert seiten_datum() is None and sitemap_datum() == release
+    xml = _sitemap(aufbau, alle)
+    assert xml.count("<lastmod>") == (len(alle) if release else 0)
+    assert release is None or f"<lastmod>{release}</lastmod>" in xml

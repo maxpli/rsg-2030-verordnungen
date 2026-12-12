@@ -27,6 +27,9 @@ Paket in einer festen Version einbindet (README, «Mitarbeiten»), liest vor dem
   `korrekturen.csv`); der Satz gilt nur noch für die übrigen. Das Dashboard sagte es schon je
   Wert. Dazu genauer: Eine entfallene Spalte zusätzlicher Stellen heißt «für kein Fach zusätzliche Stellen
   eingetragen («0» oder «-»)» statt «steht für jedes Fach 0». An den Daten ändert sich nichts.
+- **Sitemap: `lastmod` ist der Tag der letzten Änderung der Seiten** (docs/WEB.md, «Sitemap: `lastmod`»): der Tag des
+  Commits, den die Fußzeile als «Stand der Seite» nennt, statt des Tags des Release. Die Seiten ändern sich auch
+  zwischen zwei Releases, das Datum blieb bisher stehen.
 - **Offene Fragen auch bei Wien:** Die Seiten zu Wien (Land, VR 91–93) zeigen jetzt den Verweis «Offene Fragen zu
   dieser Verordnung», weil docs/offene_punkte.md einen Abschnitt zu Wien hat (bewertete Sachleistungsstellen, unten).
 
