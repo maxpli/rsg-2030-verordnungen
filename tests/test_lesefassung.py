@@ -336,7 +336,11 @@ def test_begruendung_steht_bei_der_gekennzeichneten_zahl(seiten, aufbau):
             for ab in ("IST", "PLAN"):
                 for t in aufbau.daten["herkunft"].get(f"{rid}|{ab}|{f['id']}", []):
                     if t[3] not in ("PDF", "manuell"):
+                        assert t[4] is not None, (rid, ab, f["id"])
                         erwartet.add(str(regeln[t[4]][2]))
+                        # die Zeile der Tabelle, an der das Zeichen steht, ist in der Beschriftung genannt
+                        if '<span class="zeichen">†</span></th>' not in abschnitt.split("<tbody>")[0]:
+                            assert re.search(rf"<b>[^<]*\b{f['id']}\b[^<]*</b>", abschnitt), (rid, ab, f["id"])
         assert ('<ul class="vorbehalte korrigiert">' in abschnitt) == bool(erwartet), rid
         for text in erwartet:
             assert abschnitt.count(html_mod.escape(text, quote=True)) == 1, (rid, text[:60])
@@ -346,6 +350,28 @@ def test_begruendung_steht_bei_der_gekennzeichneten_zahl(seiten, aufbau):
     burgenland = seiten["bl/burgenland/"].split('id="aave"')[1].split('id="stellen"')[0]
     assert "PLAN 2030, AU (gedruckt «18,5», hier 19,5):" in burgenland
     assert "VR 11 (11,2) + VR 12 (8,3) = 19,5" in burgenland
+    # Das Zeichen steht auch an der Zeile ZMK (Zuschnitt ZMK + KFO): Die Beschriftung nennt sie
+    ooe = seiten["bl/ooe/"].split('id="aave"')[1].split('id="stellen"')[0]
+    assert "<b>IST 2022 und PLAN 2030, KFO (auch in ZMK enthalten):</b>" in ooe
+    kaernten = seiten["bl/kaernten/"].split('id="aave"')[1].split('id="stellen"')[0]
+    assert "KFO (gedruckt «-», hier 12,1; auch in ZMK enthalten):" in kaernten
+    # «alle Werte» nur im Spaltenkopf-Fall (Wien: die Zeile «PLAN ÄAVE insgesamt» ist leer)
+    assert "<b>PLAN 2030, alle Werte:</b>" in seiten["bl/wien/"]
+    for r in aufbau.regionen:
+        seite = seiten[aufbau.pfad(r)]
+        assert ("alle Werte:</b>" in seite) == ("Im Spaltenkopf gilt das Zeichen" in seite), r["id"]
+
+
+def test_zeichen_ohne_korrekturregel_bricht_den_bau_ab(aufbau):
+    """Der Text zum Zeichen sagt «folgt einer Korrekturregel». Ginge eine Zelle ein, die nicht wie gedruckt ist und
+    keine Regel hat (eine abgeleitete), stünde ein Zeichen ohne Begründung da – dann lieber kein Bau."""
+    schluessel = "probe|PLAN|AM"
+    aufbau._herkunft[schluessel] = [["AM", None, 1.0, "abgeleitet", None, None]]
+    try:
+        with pytest.raises(ValueError, match="keine Korrekturregel"):
+            aufbau.nicht_wie_gedruckt("probe", "PLAN", "AM")
+    finally:
+        del aufbau._herkunft[schluessel]
 
 
 def test_entfallene_stellenspalte_nennt_was_gedruckt_ist(seiten, aufbau):

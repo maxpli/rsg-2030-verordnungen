@@ -233,8 +233,16 @@ class Aufbau:
         """Geht in diesen ÄAVE-Wert eine Zelle ein, die nicht aus dem PDF gelesen oder abgeschrieben ist (`Quelle`
         der Tabelle Planungsmatrizen)? Dann steht er so nicht in der Zeile «insgesamt» der Verordnung, und die Seite
         kennzeichnet ihn (docs/WEB.md, «Tabelle ÄAVE»). Dieselbe Herkunft wie im Dashboard (`web.baue_herkunft`)."""
-        i = HERKUNFT_ANGABE.index("quelle")
-        return any(t[i] not in WIE_GEDRUCKT for t in self._herkunft.get(f"{rid}|{abschnitt}|{fach}", []))
+        q, regel = HERKUNFT_ANGABE.index("quelle"), HERKUNFT_ANGABE.index("regel")
+        teile = [t for t in self._herkunft.get(f"{rid}|{abschnitt}|{fach}", []) if t[q] not in WIE_GEDRUCKT]
+        # Die Seite sagt zu jedem Zeichen «folgt einer Korrekturregel» und nennt deren Begründung. Eine Zelle, die
+        # nicht wie gedruckt ist und keine Regel hat (etwa eine abgeleitete), bekäme ein Zeichen ohne Erklärung.
+        if any(t[regel] is None for t in teile):
+            raise ValueError(
+                f"{rid} {abschnitt} {fach}: eine eingegangene Zelle ist nicht wie gedruckt, hat aber keine "
+                "Korrekturregel – der Text zum Zeichen passt dann nicht (docs/WEB.md, «Tabelle ÄAVE»)"
+            )
+        return bool(teile)
 
     def korrigierte_teile(self, rid: str, abschnitt: str, fach: str) -> list[tuple[int, str, str | None, float | None]]:
         """Die eingegangenen Zellen dieses ÄAVE-Werts, die einer Korrekturregel folgen: Platz der Regel in
@@ -841,31 +849,49 @@ def _zeichen(gilt: bool) -> str:
 def _begruendungen(a: Aufbau, rid: str, faecher: list[str], ganz: dict[str, bool]) -> str:
     """Unter der ÄAVE-Tabelle einer Region: zu jedem gekennzeichneten Wert, was gedruckt ist und warum hier etwas
     anderes steht – die Begründung wörtlich aus `korrekturen.csv`, je Regel einmal. Sonst stünde das Zeichen an der
-    Zahl, die Erklärung aber zugeklappt zwischen allen Regeln der Matrix (docs/WEB.md, «Tabelle ÄAVE»). `ganz`: in
-    welchem Abschnitt das Zeichen im Spaltenkopf steht – dort «alle Werte» statt einer Liste der Spalten."""
+    Zahl, die Erklärung aber zugeklappt zwischen allen Regeln der Matrix (docs/WEB.md, «Tabelle ÄAVE»).
+
+    Genannt ist die Spalte der Matrix und, wo sie in eine andere Zeile der Tabelle eingeht, auch diese («KFO (auch
+    in ZMK enthalten)») – sonst stünde das Zeichen bei ZMK und die Erklärung spräche nur von KFO. `ganz`: in welchem
+    Abschnitt das Zeichen im Spaltenkopf steht; gilt eine Regel dort für jeden Wert, heißt es «alle Werte».
+    """
     regeln = cast("list[list[object]]", a.daten["regeln"])
-    je_regel: dict[int, dict[str, list[str]]] = {}
-    for ab, jahr in (("IST", f"IST {a.wert(rid, 'IST', 'AM', 3)}"), ("PLAN", "PLAN 2030")):
-        for fid in faecher:
-            if a.wert(rid, ab, fid, 1) is None:
-                continue
+    # Regel → Abschnitt → Matrixspalte → (Text wie gedruckt, Wert, Zeilen der Tabelle, in die sie eingeht)
+    je_regel: dict[int, dict[str, dict[str, tuple[str | None, float | None, list[str]]]]] = {}
+    gezeigt = {ab: [fid for fid in faecher if a.wert(rid, ab, fid, 1) is not None] for ab in ("IST", "PLAN")}
+    for ab in ("IST", "PLAN"):
+        for fid in gezeigt[ab]:
             for regel, spalte, roh, wert in a.korrigierte_teile(rid, ab, fid):
-                # Was gedruckt ist, nur wo es vom Wert abweicht: Eine leere Zelle nennt die Begründung selbst, und
-                # «-» neben 0 ist keine Abweichung (Zellbedeutung, docs/DATEN.md)
-                gleich = roh is None or wert is None or roh == zahl_exakt(wert) or (roh == "-" and wert == 0)
-                text = spalte if gleich else f"{spalte} (gedruckt «{roh}», hier {zahl_exakt(wert)})"
-                eintraege = je_regel.setdefault(regel, {}).setdefault(jahr, [])
-                if ganz[ab]:
-                    eintraege[:] = ["alle Werte"]
-                elif text not in eintraege:
-                    eintraege.append(text)
+                je_regel.setdefault(regel, {}).setdefault(ab, {}).setdefault(spalte, (roh, wert, []))[2].append(fid)
+
+    def nennung(spalte: str, roh: str | None, wert: float | None, zeilen: list[str]) -> str:
+        zusaetze = []
+        # Was gedruckt ist, nur wo es vom Wert abweicht: Eine leere Zelle nennt die Begründung selbst, und «-» neben
+        # 0 ist keine Abweichung (Zellbedeutung, docs/DATEN.md)
+        if not (roh is None or wert is None or roh == zahl_exakt(wert) or (roh == "-" and wert == 0)):
+            zusaetze.append(f"gedruckt «{roh}», hier {zahl_exakt(wert)}")
+        andere = [z for z in zeilen if z != spalte]
+        if andere:
+            zusaetze.append(f"{'auch ' if spalte in zeilen else ''}in {_und(andere)} enthalten")
+        return f"{spalte} ({'; '.join(zusaetze)})" if zusaetze else spalte
+
+    jahre = {"IST": f"IST {a.wert(rid, 'IST', 'AM', 3)}", "PLAN": "PLAN 2030"}
     punkte = []
-    for regel, je_jahr in je_regel.items():
-        listen = list(je_jahr.values())
-        if all(x == listen[0] for x in listen):  # dieselben Spalten in IST und PLAN: einmal nennen
-            wo = f"{' und '.join(je_jahr)}, {', '.join(listen[0])}"
+    for regel, je_abschnitt in je_regel.items():
+        listen = {}
+        for ab, spalten in je_abschnitt.items():
+            betroffen = {z for _, _, zeilen in spalten.values() for z in zeilen}
+            # «alle Werte» nur, wenn diese Regel wirklich jeden Wert der Spalte trifft – nicht schon, weil das Zeichen
+            # im Spaltenkopf steht: Dort könnte eine zweite Regel nur ein Fach betreffen
+            if ganz[ab] and betroffen == set(gezeigt[ab]):
+                listen[jahre[ab]] = ["alle Werte"]
+            else:
+                listen[jahre[ab]] = [nennung(spalte, *angaben) for spalte, angaben in spalten.items()]
+        erste = next(iter(listen.values()))
+        if all(x == erste for x in listen.values()):  # dieselben Spalten in IST und PLAN: einmal nennen
+            wo = f"{' und '.join(listen)}, {', '.join(erste)}"
         else:
-            wo = "; ".join(f"{jahr}, {', '.join(spalten)}" for jahr, spalten in je_jahr.items())
+            wo = "; ".join(f"{jahr}, {', '.join(spalten)}" for jahr, spalten in listen.items())
         punkte.append(f"<li><sup>{NICHT_GEDRUCKT_ZEICHEN}</sup> <b>{esc(wo)}:</b> {esc(regeln[regel][2])}</li>")
     return f'<ul class="vorbehalte korrigiert">{"".join(punkte)}</ul>' if punkte else ""
 
@@ -883,18 +909,20 @@ def _aave_gedruckt(marken: list[bool], wo: str, spalte: bool = False) -> str:
     """Der Satz unter einer ÄAVE-Tabelle, der sagt, welche Werte so in der Verordnung stehen – an die Daten gebunden:
     «Die ÄAVE stehen so in der Verordnung» nur, wo das für jeden gezeigten Wert stimmt (`marken`: je gezeigtem
     Wert, ob er einer Korrekturregel folgt). `wo` nennt, wo Regel und Begründung stehen."""
-    zuschnitt = "die Fächer zugeschnitten wie in der Tabelle darüber"
-    sve = "bei den Ländern, die in SVE planen, als ÄAVE-Äquivalente"
+    gedruckt = (
+        "ÄAVE stehen so in der Verordnung – bei den Ländern, die in SVE planen, als ÄAVE-Äquivalente –, die Fächer "
+        "zugeschnitten wie in der Tabelle darüber."
+    )
     if not any(marken):
-        return f"Die ÄAVE stehen so in der Verordnung – {sve} –, {zuschnitt}."
+        return f"Die {gedruckt}"
     kopf = " Im Spaltenkopf gilt das Zeichen für jeden Wert der Spalte." if spalte else ""
     hinweis = (
         f'<span class="nb">{NICHT_GEDRUCKT_ZEICHEN} Folgt</span> einer Korrekturregel und steht so nicht in der Zeile '
         f"«insgesamt» der Verordnung; Regel und Begründung {wo}.{kopf}"
     )
     if all(marken):
-        return f"{zuschnitt[0].upper()}{zuschnitt[1:].replace('Fächer', 'Fächer sind', 1)}. {hinweis}"
-    return f"Die übrigen ÄAVE stehen so in der Verordnung – {sve} –, {zuschnitt}. {hinweis}"
+        return f"Die Fächer sind zugeschnitten wie in der Tabelle darüber. {hinweis}"
+    return f"Die übrigen {gedruckt} {hinweis}"
 
 
 STELLEN_HILFE = (
@@ -1143,13 +1171,12 @@ def seite_fach(a: Aufbau, f: dict[str, object]) -> Seite:
         f"{esc(name)} ({esc(fid)}): Sachleistungsstellen im PLAN 2030 je Versorgungsregion, gemeinsame aller Träger "
         "und zusätzliche einzelner Träger"
     )
+    lage_kopf = f'<th scope="col" class="lage-kopf">{LAGE_KOPF}</th>'
     rumpf = f"""<h1>{esc(name)} ({esc(fid)})</h1>
 {_kopfzeile([soll, teil])}
 <h2 id="vd">Versorgungsdichte: {esc(name)}</h2>
 <div class="scroll"><table class="t">{_beschriftung(b_vd)}<thead><tr><th scope="col">Versorgungsregion</th>
-<th scope="col">Bundesland</th>{n}VD IST {ist_kopf}</th>{n}VD PLAN 2030</th><th scope="col" class="lage-kopf">{
-        LAGE_KOPF
-    }</th></tr></thead>
+<th scope="col">Bundesland</th>{n}VD IST {ist_kopf}</th>{n}VD PLAN 2030</th>{lage_kopf}</tr></thead>
 <tbody>{"".join(vd_zeilen)}</tbody></table></div>
 <div class="lesehilfe"><p>{LESEHILFE} {IST_HILFE} IST-Jahr: {ist_jahre}. Keine Summe und kein Österreich-Wert:
 Der ÖSG misst je Versorgungsregion.</p>
@@ -1388,6 +1415,7 @@ def seite_index(a: Aufbau) -> Seite:
                 f'<td class="num">{_abstand(p)}</td></tr>'
             )
     dataset = _dataset(a)
+    lesehilfe = f"{LESEHILFE} {ABSTAND_HILFE} {AAVE_INDEX}"
     rumpf = f"""{dataset}
 <h1>Versorgungsdichte und Planstellen 2030 je Region und Fach</h1>
 <p>Was die Verordnungen zu den Regionalen Strukturplänen Gesundheit (RSG) 2030 für die ambulante ärztliche
@@ -1441,9 +1469,7 @@ Bevölkerungsdaten von Statistik Austria und ÖROK.</li>
 <th scope="col" class="lage-kopf">{LAGE_KOPF}</th>
 <th scope="col" class="num">Abstand PLAN 2030 zum Soll-Intervall (ÄAVE)</th></tr></thead>
 <tbody>{"".join(zeilen)}</tbody></table></div>
-<div class="lesehilfe"><p>{LESEHILFE} {ABSTAND_HILFE} {
-        AAVE_INDEX
-    } Die Vorbehalte, die für einzelne Werte gelten (Zuschnitt,
+<div class="lesehilfe"><p>{lesehilfe} Die Vorbehalte, die für einzelne Werte gelten (Zuschnitt,
 SVE, Umbuchungen, Fußnoten), stehen auf der Seite der jeweiligen Region.</p>
 {TEILMENGEN_HINWEIS}</div>
 </details>"""
