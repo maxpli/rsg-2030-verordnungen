@@ -147,6 +147,10 @@ table.t thead th {
   min-width: 5.5em; /* sonst bricht ein Spaltenkopf über einer schmalen Spalte in vier Zeilen um */
 }
 table.t thead th .t2 { font-size: 12px; font-weight: 500; }
+/* Zeichen an einem Wert, der so nicht gedruckt ist: ohne eigene Breite, damit die Ziffern der Spalte untereinander
+   stehen bleiben – es ragt in den Zellenrand */
+table.t .zeichen { display: inline-block; width: 0; overflow: visible; font-family: var(--f-text, inherit);
+  color: var(--t2); text-indent: 2px; }
 /* gruppierter Kopf: die obere Zeile benennt die Gruppe, mit einer Linie über ihren Spalten */
 table.t thead th.gruppe { text-align: center; color: var(--text); border-bottom: 1px solid var(--linie-2);
   padding-bottom: 4px; }

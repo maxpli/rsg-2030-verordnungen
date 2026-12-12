@@ -60,7 +60,7 @@ from rsg2030.fussnoten import MIT_VERWEIS
 from rsg2030.korrekturen import lade_regeln
 from rsg2030.protokoll import einrichten, schreibe_laufprotokoll
 from rsg2030.quellen import lade_quellen, ogd_pdf_url
-from rsg2030.web import ICONS, LAND_SLUG, MATRIX, baue_daten, repo_url, seiten_commit, web_dir
+from rsg2030.web import HERKUNFT_ANGABE, ICONS, LAND_SLUG, MATRIX, baue_daten, repo_url, seiten_commit, web_dir
 
 log = logging.getLogger(__name__)
 
@@ -194,6 +194,7 @@ class Aufbau:
         self._kein_wert = cast("dict[str, list[object]]", self.daten["kein_wert"])
         self._matrizen = cast("dict[str, list[object]]", self.daten["matrizen"])
         self._quellen = cast("list[list[object]]", self.daten["quellen"])
+        self._herkunft = cast("dict[str, list[list[object]]]", self.daten["herkunft"])
         self.regionen_csv = lade_regionen()
         eingaben = Path(str(web_dir().parent / "rsg2030" / "eingaben" / "2026"))
         self.fussnoten = pd.read_csv(eingaben / "fussnoten.csv", dtype={"Region_ID": str})
@@ -227,6 +228,28 @@ class Aufbau:
                 text = text.replace(f"{{{i}}}", esc(a))
             out.append((fallstrick, text))
         return out
+
+    def nicht_wie_gedruckt(self, rid: str, abschnitt: str, fach: str) -> bool:
+        """Geht in diesen ÄAVE-Wert eine Zelle ein, die nicht aus dem PDF gelesen oder abgeschrieben ist (`Quelle`
+        der Tabelle Planungsmatrizen)? Dann steht er so nicht in der Zeile «insgesamt» der Verordnung, und die Seite
+        kennzeichnet ihn (docs/WEB.md, «Tabelle ÄAVE»). Dieselbe Herkunft wie im Dashboard (`web.baue_herkunft`)."""
+        i = HERKUNFT_ANGABE.index("quelle")
+        return any(t[i] not in WIE_GEDRUCKT for t in self._herkunft.get(f"{rid}|{abschnitt}|{fach}", []))
+
+    def korrigierte_teile(self, rid: str, abschnitt: str, fach: str) -> list[tuple[int, str, str | None, float | None]]:
+        """Die eingegangenen Zellen dieses ÄAVE-Werts, die einer Korrekturregel folgen: Platz der Regel in
+        `regeln`, Matrixspalte, Text wie gedruckt und Wert nach der Regel."""
+        n = {name: i for i, name in enumerate(HERKUNFT_ANGABE)}
+        return [
+            (
+                int(str(t[n["regel"]])),
+                str(t[n["spalte"]]),
+                cast("str | None", t[n["roh"]]),
+                cast("float | None", t[n["wert"]]),
+            )
+            for t in self._herkunft.get(f"{rid}|{abschnitt}|{fach}", [])
+            if t[n["quelle"]] not in WIE_GEDRUCKT and t[n["regel"]] is not None
+        ]
 
     def kein_wert(self, rid: str, abschnitt: str, fach: str) -> str | None:
         g = self._kein_wert.get(f"{rid}|{abschnitt}|{fach}")
@@ -424,7 +447,8 @@ def _tabelle_stellen(a: Aufbau, rid: str) -> str:
         teile.append(f"{STELLEN_ZUSAMMEN} Gezeigt: {_und(gezeigt)}.")
     if nur_null:
         teile.append(
-            f"Bei {_und([traeger[z] for z in nur_null])} steht in der Matrix für jedes Fach 0; "
+            f"Bei {_und([traeger[z] for z in nur_null])} sind in der Matrix für kein Fach zusätzliche Stellen "
+            "eingetragen («0» oder «-»); "
             f"{'diese Spalte entfällt' if len(nur_null) == 1 else 'diese Spalten entfallen'}."
         )
     hinweise = [f"<p>{' '.join(teile)}</p>"] if teile else []
@@ -788,11 +812,90 @@ IST_HILFE = (
 
 ABSTAND_HILFE = (
     "Abstand zum Soll-Intervall: so viele ÄAVE Sachleistung fehlen im PLAN 2030 bis zur Untergrenze (−) oder liegen "
-    "über der Obergrenze (+); 0 heißt im Intervall. Die ÄAVE stehen so in der Verordnung – bei den Ländern, die in "
-    "SVE planen, als ÄAVE-Äquivalente –, die Fächer zugeschnitten wie in der Tabelle darüber."
+    "über der Obergrenze (+); 0 heißt im Intervall."
 )
 """Unter der ÄAVE-Tabelle: der Abstand ist in ÄAVE angegeben und steht bei seiner Einheit (docs/DATEN.md,
 «Vergleich mit dem Soll-Intervall»)."""
+
+WIE_GEDRUCKT = frozenset({"PDF", "manuell"})
+"""`Quelle` einer Zelle, die so im PDF steht: ausgelesen oder von Hand aus dem Seitenbild abgeschrieben. Alles andere
+(Korrekturregel, Ableitung) steht so nicht dort."""
+
+NICHT_GEDRUCKT_ZEICHEN = "†"
+"""Zeichen an einem ÄAVE-Wert, der einer Korrekturregel folgt; aufgelöst in einer Zeile unter der Tabelle. Das
+Dashboard sagt an derselben Stelle «steht so nicht im PDF» (`QUELLE` in `app.js`)."""
+
+AAVE_INDEX = (
+    "Die ÄAVE dahinter kommen aus den Verordnungen. "
+    f'<span class="nb">{NICHT_GEDRUCKT_ZEICHEN} Die</span> ÄAVE dieses Werts folgen einer Korrekturregel und stehen '
+    "so nicht in der Zeile «insgesamt» der Verordnung; Regel und Begründung stehen auf der Seite der Region."
+)
+"""Auf der Startseite: Ihre Tabelle zeigt keine ÄAVE, aber VD, Lage und Abstand sind daraus gerechnet – das Zeichen
+steht deshalb an der VD (docs/WEB.md, «Tabelle ÄAVE»)."""
+
+
+def _zeichen(gilt: bool) -> str:
+    return f'<span class="zeichen">{NICHT_GEDRUCKT_ZEICHEN}</span>' if gilt else ""
+
+
+def _begruendungen(a: Aufbau, rid: str, faecher: list[str], ganz: dict[str, bool]) -> str:
+    """Unter der ÄAVE-Tabelle einer Region: zu jedem gekennzeichneten Wert, was gedruckt ist und warum hier etwas
+    anderes steht – die Begründung wörtlich aus `korrekturen.csv`, je Regel einmal. Sonst stünde das Zeichen an der
+    Zahl, die Erklärung aber zugeklappt zwischen allen Regeln der Matrix (docs/WEB.md, «Tabelle ÄAVE»). `ganz`: in
+    welchem Abschnitt das Zeichen im Spaltenkopf steht – dort «alle Werte» statt einer Liste der Spalten."""
+    regeln = cast("list[list[object]]", a.daten["regeln"])
+    je_regel: dict[int, dict[str, list[str]]] = {}
+    for ab, jahr in (("IST", f"IST {a.wert(rid, 'IST', 'AM', 3)}"), ("PLAN", "PLAN 2030")):
+        for fid in faecher:
+            if a.wert(rid, ab, fid, 1) is None:
+                continue
+            for regel, spalte, roh, wert in a.korrigierte_teile(rid, ab, fid):
+                # Was gedruckt ist, nur wo es vom Wert abweicht: Eine leere Zelle nennt die Begründung selbst, und
+                # «-» neben 0 ist keine Abweichung (Zellbedeutung, docs/DATEN.md)
+                gleich = roh is None or wert is None or roh == zahl_exakt(wert) or (roh == "-" and wert == 0)
+                text = spalte if gleich else f"{spalte} (gedruckt «{roh}», hier {zahl_exakt(wert)})"
+                eintraege = je_regel.setdefault(regel, {}).setdefault(jahr, [])
+                if ganz[ab]:
+                    eintraege[:] = ["alle Werte"]
+                elif text not in eintraege:
+                    eintraege.append(text)
+    punkte = []
+    for regel, je_jahr in je_regel.items():
+        listen = list(je_jahr.values())
+        if all(x == listen[0] for x in listen):  # dieselben Spalten in IST und PLAN: einmal nennen
+            wo = f"{' und '.join(je_jahr)}, {', '.join(listen[0])}"
+        else:
+            wo = "; ".join(f"{jahr}, {', '.join(spalten)}" for jahr, spalten in je_jahr.items())
+        punkte.append(f"<li><sup>{NICHT_GEDRUCKT_ZEICHEN}</sup> <b>{esc(wo)}:</b> {esc(regeln[regel][2])}</li>")
+    return f'<ul class="vorbehalte korrigiert">{"".join(punkte)}</ul>' if punkte else ""
+
+
+def zahl_exakt(wert: float | None) -> str:
+    """Ein Wert der Tabelle ohne Runden, mit Komma und mindestens einer Nachkommastelle, wie die Matrizen ÄAVE
+    drucken und wie die Herkunft im Dashboard (`nfExakt` in `app.js`) – zum Vergleich mit dem Text im PDF."""
+    if wert is None:
+        return ""
+    text = f"{wert:.10g}"
+    return (text if "." in text else f"{text}.0").replace(".", ",")
+
+
+def _aave_gedruckt(marken: list[bool], wo: str, spalte: bool = False) -> str:
+    """Der Satz unter einer ÄAVE-Tabelle, der sagt, welche Werte so in der Verordnung stehen – an die Daten gebunden:
+    «Die ÄAVE stehen so in der Verordnung» nur, wo das für jeden gezeigten Wert stimmt (`marken`: je gezeigtem
+    Wert, ob er einer Korrekturregel folgt). `wo` nennt, wo Regel und Begründung stehen."""
+    zuschnitt = "die Fächer zugeschnitten wie in der Tabelle darüber"
+    sve = "bei den Ländern, die in SVE planen, als ÄAVE-Äquivalente"
+    if not any(marken):
+        return f"Die ÄAVE stehen so in der Verordnung – {sve} –, {zuschnitt}."
+    kopf = " Im Spaltenkopf gilt das Zeichen für jeden Wert der Spalte." if spalte else ""
+    hinweis = (
+        f'<span class="nb">{NICHT_GEDRUCKT_ZEICHEN} Folgt</span> einer Korrekturregel und steht so nicht in der Zeile '
+        f"«insgesamt» der Verordnung; Regel und Begründung {wo}.{kopf}"
+    )
+    if all(marken):
+        return f"{zuschnitt[0].upper()}{zuschnitt[1:].replace('Fächer', 'Fächer sind', 1)}. {hinweis}"
+    return f"Die übrigen ÄAVE stehen so in der Verordnung – {sve} –, {zuschnitt}. {hinweis}"
+
 
 STELLEN_HILFE = (
     "Sachleistungsstellen sind Planstellen für Vertragsärzt:innen und geplante ärztliche Vollzeitäquivalente in "
@@ -905,33 +1008,52 @@ def _tabelle_region(a: Aufbau, rid: str, titel: str) -> str:
 def _tabelle_aave_region(a: Aufbau, rid: str) -> str:
     """Die zweite Tabelle einer Region: die ÄAVE im IST und im PLAN 2030 und der Abstand zum Soll-Intervall.
 
-    Die ÄAVE sind, was in der Verordnung steht – wer «Seite … öffnen» klickt, findet sie dort. Der Abstand ist in
-    ÄAVE angegeben und steht deshalb hier, bei seiner Einheit. Alle Werte aus der Tabelle Versorgungsdichte.
+    Die ÄAVE kommen aus der Verordnung – wer «Seite … öffnen» klickt, findet sie dort; wo ein Wert einer
+    Korrekturregel folgt und so nicht gedruckt ist, trägt er ein Zeichen (`NICHT_GEDRUCKT_ZEICHEN`). Der Abstand ist
+    in ÄAVE angegeben und steht deshalb hier, bei seiner Einheit. Alle Werte aus der Tabelle Versorgungsdichte.
     """
     name = esc(a.region(rid)["name"])
     jahr = esc(a.wert(rid, "IST", "AM", 3))
+    faecher = [
+        str(f["id"])
+        for f in a.faecher
+        if a.zelle(rid, "PLAN", str(f["id"])) is not None or a.zelle(rid, "IST", str(f["id"])) is not None
+    ]
+    # Welche gezeigten Werte so nicht gedruckt sind. Gilt das für eine ganze Spalte (Wien: die Zeile «PLAN ÄAVE
+    # insgesamt» ist im PDF leer), steht das Zeichen einmal im Spaltenkopf statt an jedem Wert.
+    marken = {
+        ab: {fid: a.nicht_wie_gedruckt(rid, ab, fid) for fid in faecher if a.wert(rid, ab, fid, 1) is not None}
+        for ab in ("IST", "PLAN")
+    }
+    ganz = {ab: len(m) > 1 and all(m.values()) for ab, m in marken.items()}
     zeilen = []
     for f in a.faecher:
         fid = str(f["id"])
-        p = a.zelle(rid, "PLAN", fid)
-        if p is None and a.zelle(rid, "IST", fid) is None:
+        if fid not in faecher:
             continue
+        p = a.zelle(rid, "PLAN", fid)
         mark = ZUSCHNITT_ZEICHEN if _zuschnitt_abweichend(p.zuschnitt if p else None, fid) else ""
+        ist, plan = (_zeichen(marken[ab].get(fid, False) and not ganz[ab]) for ab in ("IST", "PLAN"))
         zeilen.append(
             f'<tr><th scope="row">{esc(f["name"])} <span class="t2">({esc(fid)}{mark})</span></th>'
-            f'<td class="num">{_aave(a.wert(rid, "IST", fid, 1))}</td>'
-            f'<td class="num">{_aave(a.wert(rid, "PLAN", fid, 1))}</td>'
+            f'<td class="num">{_aave(a.wert(rid, "IST", fid, 1))}{ist}</td>'
+            f'<td class="num">{_aave(a.wert(rid, "PLAN", fid, 1))}{plan}</td>'
             f'<td class="num">{_abstand(p)}</td></tr>'
         )
+    alle = [m for ab in marken.values() for m in ab.values()]
+    gedruckt = _aave_gedruckt(
+        alle, 'stehen darunter, alle Regeln dieser Matrix unter <a href="#herkunft">Herkunft</a>', any(ganz.values())
+    )
     n = '<th scope="col" class="num">'
     titel = _beschriftung(
         f"{name}: ÄAVE der Sachleistung je Fach im IST {jahr} und im PLAN 2030, Abstand zum Soll-Intervall"
     )
     return (
-        f'<div class="scroll"><table class="t">{titel}<thead><tr><th scope="col">Fach</th>{n}ÄAVE IST {jahr}</th>'
-        f"{n}ÄAVE PLAN 2030</th>{n}Abstand PLAN 2030 zum Soll-Intervall (ÄAVE)</th></tr></thead>"
+        f'<div class="scroll"><table class="t">{titel}<thead><tr><th scope="col">Fach</th>{n}ÄAVE IST {jahr}'
+        f"{_zeichen(ganz['IST'])}</th>{n}ÄAVE PLAN 2030{_zeichen(ganz['PLAN'])}</th>"
+        f"{n}Abstand PLAN 2030 zum Soll-Intervall (ÄAVE)</th></tr></thead>"
         f"<tbody>{''.join(zeilen)}</tbody></table></div>"
-        f'<div class="lesehilfe"><p>{ABSTAND_HILFE}</p></div>'
+        f'<div class="lesehilfe"><p>{ABSTAND_HILFE} {gedruckt}</p>{_begruendungen(a, rid, faecher, ganz)}</div>'
     )
 
 
@@ -952,6 +1074,7 @@ def seite_fach(a: Aufbau, f: dict[str, object]) -> Seite:
     zeichen, vorbehalte = _vorbehalte_je_zeile(roh)
     hoch = a.hoch(f"fach/{fid}/")
     vd_zeilen, aave_zeilen, stellen_zeilen = [], [], []
+    marken: list[bool] = []
     stellen_je_region: dict[str, dict[str, object]] = {}
     jahre: dict[str, list[str]] = {}
     for r in regionen:
@@ -968,10 +1091,14 @@ def seite_fach(a: Aufbau, f: dict[str, object]) -> Seite:
             f'<td class="num">{_vd(a, rid, "PLAN", f)}</td>'
             f"{_lage_zelle(p)}</tr>"
         )
+        ist, plan = (
+            a.wert(rid, ab, fid, 1) is not None and a.nicht_wie_gedruckt(rid, ab, fid) for ab in ("IST", "PLAN")
+        )
+        marken += [ist, plan]
         aave_zeilen.append(
             f'<tr><th scope="row">{esc(rid)} {esc(r["name"])}</th>'
-            f'<td class="num">{_aave(a.wert(rid, "IST", fid, 1))}</td>'
-            f'<td class="num">{_aave(a.wert(rid, "PLAN", fid, 1))}</td>'
+            f'<td class="num">{_aave(a.wert(rid, "IST", fid, 1))}{_zeichen(ist)}</td>'
+            f'<td class="num">{_aave(a.wert(rid, "PLAN", fid, 1))}{_zeichen(plan)}</td>'
             f'<td class="num">{_abstand(p)}</td></tr>'
         )
         stellen_je_region[rid] = a.stellen_plan(rid, fid)
@@ -1020,7 +1147,9 @@ def seite_fach(a: Aufbau, f: dict[str, object]) -> Seite:
 {_kopfzeile([soll, teil])}
 <h2 id="vd">Versorgungsdichte: {esc(name)}</h2>
 <div class="scroll"><table class="t">{_beschriftung(b_vd)}<thead><tr><th scope="col">Versorgungsregion</th>
-<th scope="col">Bundesland</th>{n}VD IST {ist_kopf}</th>{n}VD PLAN 2030</th><th scope="col" class="lage-kopf">{LAGE_KOPF}</th></tr></thead>
+<th scope="col">Bundesland</th>{n}VD IST {ist_kopf}</th>{n}VD PLAN 2030</th><th scope="col" class="lage-kopf">{
+        LAGE_KOPF
+    }</th></tr></thead>
 <tbody>{"".join(vd_zeilen)}</tbody></table></div>
 <div class="lesehilfe"><p>{LESEHILFE} {IST_HILFE} IST-Jahr: {ist_jahre}. Keine Summe und kein Österreich-Wert:
 Der ÖSG misst je Versorgungsregion.</p>
@@ -1030,7 +1159,7 @@ Der ÖSG misst je Versorgungsregion.</p>
 <div class="scroll"><table class="t">{_beschriftung(b_aave)}<thead><tr><th scope="col">Versorgungsregion</th>
 {n}ÄAVE IST {ist_kopf}</th>{n}ÄAVE PLAN 2030</th>{n}Abstand PLAN 2030 zum Soll-Intervall (ÄAVE)</th></tr></thead>
 <tbody>{"".join(aave_zeilen)}</tbody></table></div>
-<div class="lesehilfe"><p>{ABSTAND_HILFE}</p></div>
+<div class="lesehilfe"><p>{ABSTAND_HILFE} {_aave_gedruckt(marken, "stehen auf der Seite der Region")}</p></div>
 <h2 id="stellen">Sachleistungsstellen PLAN 2030: {esc(name)}</h2>
 <div class="scroll"><table class="t">{_beschriftung(b_stellen)}
 <thead><tr><th scope="col">Versorgungsregion</th>{stellen_kopf}</tr></thead>
@@ -1253,7 +1382,7 @@ def seite_index(a: Aufbau) -> Seite:
             zeilen.append(
                 f'<tr><th scope="row"><a href="vr/{esc(rid)}/">{esc(rid)} {esc(r["name"])}</a></th>'
                 f'<td><a href="fach/{esc(fid)}/">{esc(fid)}</a></td>'
-                f'<td class="num">{_vd(a, rid, "PLAN", f)}</td>'
+                f'<td class="num">{_vd(a, rid, "PLAN", f)}{_zeichen(a.nicht_wie_gedruckt(rid, "PLAN", fid))}</td>'
                 f'<td class="num">{num(f["min"])}–{num(f["max"])}</td>'
                 f"{_lage_zelle(p)}"
                 f'<td class="num">{_abstand(p)}</td></tr>'
@@ -1312,7 +1441,9 @@ Bevölkerungsdaten von Statistik Austria und ÖROK.</li>
 <th scope="col" class="lage-kopf">{LAGE_KOPF}</th>
 <th scope="col" class="num">Abstand PLAN 2030 zum Soll-Intervall (ÄAVE)</th></tr></thead>
 <tbody>{"".join(zeilen)}</tbody></table></div>
-<div class="lesehilfe"><p>{LESEHILFE} {ABSTAND_HILFE} Die Vorbehalte, die für einzelne Werte gelten (Zuschnitt,
+<div class="lesehilfe"><p>{LESEHILFE} {ABSTAND_HILFE} {
+        AAVE_INDEX
+    } Die Vorbehalte, die für einzelne Werte gelten (Zuschnitt,
 SVE, Umbuchungen, Fußnoten), stehen auf der Seite der jeweiligen Region.</p>
 {TEILMENGEN_HINWEIS}</div>
 </details>"""

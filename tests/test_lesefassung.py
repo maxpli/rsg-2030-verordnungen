@@ -222,6 +222,154 @@ def test_eine_einheit_je_tabelle(seiten, aufbau):
         assert ("Wien bewertet zusätzliche Sachleistungsstellen" in html) == (r["land"] == "Wien"), r["id"]
 
 
+def _aave_tabelle(html: str) -> tuple[str, list[tuple[str, list[str]]]]:
+    """Kopf und Zeilen der ÄAVE-Tabelle einer Seite: je Zeile der Text der ersten Spalte und die Zellen als HTML."""
+    tabelle = html.split('id="aave"')[1].split("</table>")[0]
+    kopf, rumpf = tabelle.split("<tbody>")
+    zeilen = []
+    for z in re.findall(r"<tr>(.*?)</tr>", rumpf, re.S):
+        th = re.search(r"<th[^>]*>(.*?)</th>", z, re.S)
+        assert th, z
+        erste = re.sub(r"<[^>]+>", "", th.group(1))
+        zeilen.append((erste, re.findall(r"<td[^>]*>(.*?)</td>", z, re.S)))
+    return kopf, zeilen
+
+
+def _nicht_wie_gedruckt(aufbau, rid: str, abschnitt: str, fach: str) -> bool | None:
+    """Aus der Herkunft in `data.json`, nicht aus der Funktion der Seiten: None ohne Wert, sonst ob eine
+    eingegangene Zelle nicht ausgelesen oder abgeschrieben ist."""
+    angaben = aufbau.daten["herkunft"].get(f"{rid}|{abschnitt}|{fach}")
+    if angaben is None:
+        return None
+    return any(t[3] not in ("PDF", "manuell") for t in angaben)
+
+
+def test_wert_der_nicht_so_gedruckt_ist_traegt_ein_zeichen(seiten, aufbau):
+    """Folgt ein ÄAVE-Wert einer Korrekturregel, steht er so nicht in der Verordnung – dann trägt er das Zeichen
+    (oder, wenn es für die ganze Spalte gilt, der Spaltenkopf), und kein anderer Wert trägt es. «Die ÄAVE stehen so
+    in der Verordnung» steht nur dort ohne Einschränkung, wo es für jeden gezeigten Wert stimmt (docs/WEB.md,
+    «Tabelle ÄAVE»)."""
+    zeichen = '<span class="zeichen">†</span>'
+    faelle = {"ohne": 0, "einzeln": 0, "spalte": 0}
+
+    def pruefe_saetze(pfad: str, html: str, marken: list[bool]) -> None:
+        assert ("Die ÄAVE stehen so in der Verordnung" in html) == (not any(marken)), pfad
+        assert ("Die übrigen ÄAVE stehen so in der Verordnung" in html) == (any(marken) and not all(marken)), pfad
+        assert ("steht so nicht in der Zeile «insgesamt» der Verordnung" in html) == any(marken), pfad
+        # das Zeichen steht nur in der ÄAVE-Tabelle
+        assert html.count(zeichen) == html.split('id="aave"')[1].split("</table>")[0].count(zeichen), pfad
+
+    for r in aufbau.regionen:
+        rid, pfad = str(r["id"]), aufbau.pfad(r)
+        kopf, zeilen = _aave_tabelle(seiten[pfad])
+        alle: list[bool] = []
+        for spalte, (abschnitt, titel) in enumerate((("IST", "ÄAVE IST"), ("PLAN", "ÄAVE PLAN 2030"))):
+            erwartet, gezeigt = {}, {}
+            for erste, zellen in zeilen:
+                kuerzel = re.search(r"\((\w+)◆?\)$", erste)
+                assert kuerzel, (pfad, erste)
+                fid = kuerzel.group(1)
+                soll = _nicht_wie_gedruckt(aufbau, rid, abschnitt, fid)
+                if soll is not None:
+                    erwartet[fid], gezeigt[fid] = soll, zeichen in zellen[spalte]
+                else:
+                    assert zeichen not in zellen[spalte], (pfad, abschnitt, fid)
+            spaltenkopf = re.search(rf"<th[^>]*>{titel}[^<]*(.*?)</th>", kopf, re.S)
+            assert spaltenkopf, (pfad, titel)
+            im_kopf = zeichen in spaltenkopf.group(1)
+            if im_kopf:
+                assert all(erwartet.values()) and not any(gezeigt.values()), (pfad, abschnitt)
+                faelle["spalte"] += 1
+            else:
+                assert gezeigt == erwartet, (pfad, abschnitt)
+                assert not (len(erwartet) > 1 and all(erwartet.values())), (pfad, abschnitt)
+                faelle["einzeln" if any(erwartet.values()) else "ohne"] += 1
+            alle += erwartet.values()
+        pruefe_saetze(pfad, seiten[pfad], alle)
+        assert ("Im Spaltenkopf gilt das Zeichen" in seiten[pfad]) == (kopf.count(zeichen) > 0), pfad
+        assert ('href="#herkunft"' in seiten[pfad]) == any(alle), pfad
+    # die drei Fälle kommen in den Daten vor – sonst prüfte der Test nichts
+    assert all(faelle.values()), faelle
+
+    for f in aufbau.faecher:
+        fid, pfad = str(f["id"]), f"fach/{f['id']}/"
+        kopf, zeilen = _aave_tabelle(seiten[pfad])
+        assert zeichen not in kopf, pfad
+        alle = []
+        for erste, zellen in zeilen:
+            rid = erste.split(" ")[0]
+            for spalte, abschnitt in enumerate(("IST", "PLAN")):
+                soll = _nicht_wie_gedruckt(aufbau, rid, abschnitt, fid)
+                assert (zeichen in zellen[spalte]) == bool(soll), (pfad, rid, abschnitt)
+                if soll is not None:
+                    alle.append(soll)
+        pruefe_saetze(pfad, seiten[pfad], alle)
+
+    # Die Startseite zeigt keine ÄAVE, aber die VD ist daraus gerechnet: Das Zeichen steht an der VD jeder Zeile,
+    # deren ÄAVE einer Korrekturregel folgen, und an keiner anderen
+    tabelle = seiten[START].split('class="t t-index"')[1].split("</table>")[0]
+    gekennzeichnet = 0
+    for zeile in re.findall(r"<tr>(.*?)</tr>", tabelle.split("<tbody>")[1], re.S):
+        ort = re.search(r'href="vr/(\d+)/".*?href="fach/(\w+)/"', zeile, re.S)
+        assert ort, zeile
+        soll = _nicht_wie_gedruckt(aufbau, ort.group(1), "PLAN", ort.group(2))
+        assert (zeichen in zeile) == bool(soll), ort.groups()
+        gekennzeichnet += bool(soll)
+    assert gekennzeichnet > 0 and seiten[START].count(zeichen) == gekennzeichnet
+    assert "Die ÄAVE stehen so in der Verordnung" not in seiten[START]
+    assert "stehen so nicht in der Zeile «insgesamt» der Verordnung" in seiten[START]
+
+
+def test_begruendung_steht_bei_der_gekennzeichneten_zahl(seiten, aufbau):
+    """Das Zeichen allein erklärt nichts: Unter der ÄAVE-Tabelle einer Region steht zu jedem gekennzeichneten Wert
+    die Begründung seiner Regel, wörtlich aus `korrekturen.csv` – nicht nur zugeklappt unter «Herkunft». Wo ein
+    einzelner Wert vom gedruckten abweicht, stehen beide da."""
+    import html as html_mod
+
+    regeln = aufbau.daten["regeln"]
+    mit_begruendung = 0
+    for r in aufbau.regionen:
+        rid, seite = str(r["id"]), seiten[aufbau.pfad(r)]
+        abschnitt = seite.split('id="aave"')[1].split('id="stellen"')[0]
+        erwartet = set()
+        for f in aufbau.faecher:
+            for ab in ("IST", "PLAN"):
+                for t in aufbau.daten["herkunft"].get(f"{rid}|{ab}|{f['id']}", []):
+                    if t[3] not in ("PDF", "manuell"):
+                        erwartet.add(str(regeln[t[4]][2]))
+        assert ('<ul class="vorbehalte korrigiert">' in abschnitt) == bool(erwartet), rid
+        for text in erwartet:
+            assert abschnitt.count(html_mod.escape(text, quote=True)) == 1, (rid, text[:60])
+            mit_begruendung += 1
+    assert mit_begruendung > 10, mit_begruendung
+    # Handprobe (Verordnung Burgenland, Anlage 1 S.1; docs/offene_punkte.md, Burgenland 1)
+    burgenland = seiten["bl/burgenland/"].split('id="aave"')[1].split('id="stellen"')[0]
+    assert "PLAN 2030, AU (gedruckt «18,5», hier 19,5):" in burgenland
+    assert "VR 11 (11,2) + VR 12 (8,3) = 19,5" in burgenland
+
+
+def test_entfallene_stellenspalte_nennt_was_gedruckt_ist(seiten, aufbau):
+    """«Für kein Fach zusätzliche Stellen eingetragen («0» oder «-»)»: Genau die Träger sind genannt, bei denen in
+    der Matrix kein Fach eine Stelle hat, und gedruckt ist dort nur «0» oder «-» («-» lesen wir in Stellen-Zeilen
+    als 0; docs/DATEN.md, Zellbedeutung)."""
+    long = aufbau.long
+    plan = long[(long["Abschnitt"] == "PLAN") & (long["Fach"] != "gesamt")]
+    traeger = {"slst_zus_oegk": "ÖGK (", "slst_zus_svs": "SVS (", "slst_zus_bvaeb": "BVAEB ("}
+    genannt_gesamt = 0
+    for r in aufbau.regionen:
+        html = seiten[aufbau.pfad(r)]
+        satz = re.search(r"Bei ([^.]*?) sind in der Matrix für kein Fach zusätzliche Stellen eingetragen", html)
+        assert "steht in der Matrix für jedes Fach 0" not in html, r["id"]
+        for zeile, name in traeger.items():
+            zellen = plan[(plan["Region_ID"] == str(r["id"])) & (plan["Zeile_ID"] == zeile)]
+            leer = not zellen.empty and not (zellen["Wert"].fillna(0) != 0).any()
+            assert (satz is not None and name in satz.group(1)) == leer, (r["id"], zeile)
+            if leer:
+                assert set(zellen["Roh"].astype(str)) <= {"0", "-"}, (r["id"], zeile, set(zellen["Roh"]))
+                genannt_gesamt += 1
+    assert genannt_gesamt > 40, genannt_gesamt
+
+
 def test_fachseite_zeigt_auch_zusaetzliche_stellen(seiten, aufbau):
     """Im PLAN sind zusätzliche Stellen eigene Stellen (docs/DATEN.md, Tabelle Stellen): Wo ein Träger in einem Fach
     irgendwo zusätzliche Stellen plant, hat die Fachseite die Spalte – sonst verzerrt der Vergleich der Regionen."""

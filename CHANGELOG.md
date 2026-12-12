@@ -19,6 +19,14 @@ Paket in einer festen Version einbindet (README, «Mitarbeiten»), liest vor dem
 - **Titel:** Das Dashboard nennt die interaktive Matrix. Die Seiten heißen einheitlich «Versorgungsdichte und
   Planstellen …», beim Teilen kurz «RSG-2030-Daten:» mit Region oder Fach. Der Name allein klang nach dem amtlichen
   Plan. Überschrift und Beschreibungen sagen jetzt, dass die Versorgungsdichte gerechnet ist.
+- **Werte, die so nicht in der Verordnung stehen, sind auf den Seiten gekennzeichnet** (docs/WEB.md, «Tabelle
+  ÄAVE»): Unter jeder ÄAVE-Tabelle stand «Die ÄAVE stehen so in der Verordnung», auch dort, wo ein Wert einer
+  Korrekturregel folgt (Wien PLAN: Zeile «insgesamt» im PDF leer, aus Teilzeilen addiert; Burgenland AU, Kärnten
+  KIJU und KFO; Oberösterreich KFO aus einer Fußnote). Solche Werte tragen jetzt das Zeichen †, und
+  direkt unter der Tabelle steht, was gedruckt ist und warum hier etwas anderes steht (Begründung wörtlich aus
+  `korrekturen.csv`); der Satz gilt nur noch für die übrigen. Das Dashboard sagte es schon je
+  Wert. Dazu genauer: Eine entfallene Spalte zusätzlicher Stellen heißt «für kein Fach zusätzliche Stellen
+  eingetragen («0» oder «-»)» statt «steht für jedes Fach 0». An den Daten ändert sich nichts.
 - **Offene Fragen auch bei Wien:** Die Seiten zu Wien (Land, VR 91–93) zeigen jetzt den Verweis «Offene Fragen zu
   dieser Verordnung», weil docs/offene_punkte.md einen Abschnitt zu Wien hat (bewertete Sachleistungsstellen, unten).
 
